@@ -1,8 +1,65 @@
+// src/lib/action.js
 'use server'
+
 import { supabase } from './supabase';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 
+/**
+ * Handle Login
+ * Setelah berhasil, otomatis mengarahkan ke /user
+ */
+export async function handleLogin(formData) {
+  const email = formData.get('email');
+  const password = formData.get('password');
+
+  if (!email || !password) {
+    return { error: "Email dan Password wajib diisi" };
+  }
+
+  const { error } = await supabase.auth.signInWithPassword({
+    email,
+    password,
+  });
+
+  if (error) {
+    return { error: error.message };
+  }
+
+  // Membersihkan cache agar perubahan status login terdeteksi di Navbar
+  revalidatePath('/', 'layout');
+  
+  // Mengarahkan ke halaman katalog
+  redirect('/user');
+}
+
+/**
+ * Handle Signup
+ * Mengirim username ke metadata agar bisa diambil oleh Database Trigger
+ */
+export async function handleSignup(formData) {
+  const email = formData.get('email');
+  const password = formData.get('password');
+  const username = formData.get('username');
+
+  const { data, error } = await supabase.auth.signUp({
+    email,
+    password,
+    options: {
+      data: {
+        username: username, // Data ini akan masuk ke public.profiles via Trigger SQL
+      },
+    },
+  });
+
+  if (error) {
+    return { error: error.message };
+  }
+
+  redirect('/auth/login');
+}
+
+// Fungsi lainnya (Tetap dipertahankan)
 export async function addBird(formData) {
   const rawData = {
     name: formData.get('name'),
@@ -22,58 +79,5 @@ export async function buyBird(birdId, userId) {
     bird_id: birdId,
     status: 'Pending' 
   }]);
-  revalidatePath('/profile');
-}
-
-export async function handleLogin(formData) {
-  const email = formData.get('email');
-  const password = formData.get('password');
-
-  const { data, error } = await supabase.auth.signInWithPassword({
-    email,
-    password,
-  });
-
-  if (error) {
-    throw new Error(error.message);
-  }
-
-  redirect('/user');
-}
-
-export async function handleSignup(formData) {
-  const email = formData.get('email');
-  const password = formData.get('password');
-  const username = formData.get('username');
-
-  const { data, error } = await supabase.auth.signUp({
-    email,
-    password,
-  });
-
-  if (error) {
-    throw new Error(error.message);
-  }
-
-  // Insert profile
-  await supabase.from('profiles').insert([{ 
-    id: data.user.id, 
-    username, 
-    role: 'user' 
-  }]);
-
-  redirect('/auth/login');
-}
-
-export async function updateProfile(formData) {
-  const userId = formData.get('userId');
-  const username = formData.get('username');
-  const avatar_url = formData.get('avatar_url');
-
-  await supabase.from('profiles').update({ 
-    username, 
-    avatar_url: avatar_url || null 
-  }).eq('id', userId);
-
   revalidatePath('/profile');
 }
