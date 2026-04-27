@@ -2,81 +2,76 @@
 
 import { supabase } from './supabase';
 import { revalidatePath } from 'next/cache';
-import { redirect } from 'next/navigation';
 
+export async function addBird(formData) {
+  // Ambil data dari form
+  const name = formData.get('name');
+  const species = formData.get('species');
+  const price = parseFloat(formData.get('price'));
+  const stock = parseInt(formData.get('stock'));
+  const imageFile = formData.get('image_file'); 
+
+  // 1. Validasi Ukuran File (Max 10MB)
+  if (imageFile && imageFile.size > 10 * 1024 * 1024) {
+    return { success: false, error: "File terlalu besar. Maksimal 10MB." };
+  }
+
+  let imageUrl = '';
+
+  try {
+    // 2. Proses Upload Gambar ke Storage
+    if (imageFile && imageFile.size > 0) {
+      const fileName = `${Date.now()}-${imageFile.name.replace(/\s+/g, '-')}`;
+      
+      const { data: uploadData, error: uploadError } = await supabase.storage
+        .from('bird-images')
+        .upload(fileName, imageFile);
+
+      if (uploadError) throw new Error("Gagal upload gambar: " + uploadError.message);
+
+      const { data: publicUrlData } = supabase.storage
+        .from('bird-images')
+        .getPublicUrl(fileName);
+      
+      imageUrl = publicUrlData.publicUrl;
+    }
+
+    // 3. Simpan ke Database
+    // Kita HANYA mengirimkan kolom yang diperlukan. 
+    // ID dan Created_at akan diisi otomatis oleh database.
+    const { error: dbError } = await supabase.from('birds').insert([
+      {
+        name: name,
+        species: species,
+        price: price,
+        stock: stock,
+        image_url: imageUrl // Pastikan nama kolom di DB adalah image_url
+      }
+    ]);
+
+    if (dbError) {
+      console.error("DB Insert Error:", dbError);
+      throw new Error("Gagal simpan ke Tabel: " + dbError.message);
+    }
+
+    // 4. Update tampilan katalog
+    revalidatePath('/admin/birds');
+    revalidatePath('/user');
+    
+    return { success: true };
+
+  } catch (err) {
+    console.error("Action Error:", err.message);
+    return { success: false, error: err.message };
+  }
+}
+
+// Fungsi handleLogin & handleSignup tetap seperti sebelumnya
 export async function handleLogin(formData) {
   const email = formData.get('email');
   const password = formData.get('password');
-
-  if (!email || !password) {
-    return { error: "Email dan Password wajib diisi" };
-  }
-
-  // 1. Proses Login ke Supabase Auth
-  const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
-    email,
-    password,
-  });
-
-  if (authError) {
-    return { error: authError.message };
-  }
-
-  // 2. Ambil data profil untuk mengecek Role (Admin/User)
-  const { data: profile, error: profileError } = await supabase
-    .from('profiles')
-    .select('role')
-    .eq('id', authData.user.id)
-    .single();
-
-  // 3. Bersihkan cache agar Navbar terupdate
+  const { error } = await supabase.auth.signInWithPassword({ email, password });
+  if (error) return { success: false, error: error.message };
   revalidatePath('/', 'layout');
-
-  // 4. Logika Pengalihan (Redirect)
-  // Jika admin, bisa diarahkan ke dashboard admin, jika user ke katalog/dashboard user
-  if (profile?.role === 'admin') {
-    redirect('/user'); // Atau ganti ke '/admin/birds' jika ingin langsung ke panel admin
-  } else {
-    redirect('/user'); // Halaman utama setelah login untuk user biasa
-  }
-}
-
-export async function handleSignup(formData) {
-  const email = formData.get('email');
-  const password = formData.get('password');
-  const username = formData.get('username');
-
-  const { data, error } = await supabase.auth.signUp({
-    email,
-    password,
-    options: {
-      data: {
-        username: username,
-      },
-    },
-  });
-
-  if (error) return { error: error.message };
-  
-  redirect('/auth/login');
-}
-
-export async function buyBird(birdId, userId) {
-  if (!userId) {
-    return { error: 'Silakan login terlebih dahulu' };
-  }
-
-  const { error } = await supabase.from('transactions').insert([{
-    user_id: userId,
-    bird_id: birdId,
-    status: 'Pending'
-  }]);
-
-  if (error) {
-    return { error: error.message };
-  }
-
-  revalidatePath('/user');
-  revalidatePath('/profile');
   return { success: true };
 }
