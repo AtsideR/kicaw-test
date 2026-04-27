@@ -1,14 +1,9 @@
-// src/lib/action.js
 'use server'
 
 import { supabase } from './supabase';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 
-/**
- * Handle Login
- * Setelah berhasil, otomatis mengarahkan ke /user
- */
 export async function handleLogin(formData) {
   const email = formData.get('email');
   const password = formData.get('password');
@@ -17,26 +12,35 @@ export async function handleLogin(formData) {
     return { error: "Email dan Password wajib diisi" };
   }
 
-  const { error } = await supabase.auth.signInWithPassword({
+  // 1. Proses Login ke Supabase Auth
+  const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
     email,
     password,
   });
 
-  if (error) {
-    return { error: error.message };
+  if (authError) {
+    return { error: authError.message };
   }
 
-  // Membersihkan cache agar perubahan status login terdeteksi di Navbar
+  // 2. Ambil data profil untuk mengecek Role (Admin/User)
+  const { data: profile, error: profileError } = await supabase
+    .from('profiles')
+    .select('role')
+    .eq('id', authData.user.id)
+    .single();
+
+  // 3. Bersihkan cache agar Navbar terupdate
   revalidatePath('/', 'layout');
-  
-  // Mengarahkan ke halaman katalog
-  redirect('/user');
+
+  // 4. Logika Pengalihan (Redirect)
+  // Jika admin, bisa diarahkan ke dashboard admin, jika user ke katalog/dashboard user
+  if (profile?.role === 'admin') {
+    redirect('/user'); // Atau ganti ke '/admin/birds' jika ingin langsung ke panel admin
+  } else {
+    redirect('/user'); // Halaman utama setelah login untuk user biasa
+  }
 }
 
-/**
- * Handle Signup
- * Mengirim username ke metadata agar bisa diambil oleh Database Trigger
- */
 export async function handleSignup(formData) {
   const email = formData.get('email');
   const password = formData.get('password');
@@ -47,37 +51,32 @@ export async function handleSignup(formData) {
     password,
     options: {
       data: {
-        username: username, // Data ini akan masuk ke public.profiles via Trigger SQL
+        username: username,
       },
     },
   });
+
+  if (error) return { error: error.message };
+  
+  redirect('/auth/login');
+}
+
+export async function buyBird(birdId, userId) {
+  if (!userId) {
+    return { error: 'Silakan login terlebih dahulu' };
+  }
+
+  const { error } = await supabase.from('transactions').insert([{
+    user_id: userId,
+    bird_id: birdId,
+    status: 'Pending'
+  }]);
 
   if (error) {
     return { error: error.message };
   }
 
-  redirect('/auth/login');
-}
-
-// Fungsi lainnya (Tetap dipertahankan)
-export async function addBird(formData) {
-  const rawData = {
-    name: formData.get('name'),
-    species: formData.get('species'),
-    price: parseFloat(formData.get('price')),
-    stock: parseInt(formData.get('stock')),
-    image_url: formData.get('image_url'),
-  };
-
-  await supabase.from('birds').insert([rawData]);
-  revalidatePath('/admin/birds');
-}
-
-export async function buyBird(birdId, userId) {
-  await supabase.from('transactions').insert([{ 
-    user_id: userId, 
-    bird_id: birdId,
-    status: 'Pending' 
-  }]);
+  revalidatePath('/user');
   revalidatePath('/profile');
+  return { success: true };
 }

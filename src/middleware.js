@@ -21,13 +21,13 @@ export async function middleware(req) {
 
   const { data: { session } } = await supabase.auth.getSession()
 
-  // Jika sudah login, dilarang masuk ke halaman auth (login/signup)
+  // 1. Jika sudah login dan mencoba buka halaman login/signup, arahkan ke /user (Katalog)
   if (session && req.nextUrl.pathname.startsWith('/auth')) {
     return NextResponse.redirect(new URL('/user', req.url))
   }
 
-  // Jika belum login, dilarang masuk ke halaman transaksi/admin
-  if (!session && (req.nextUrl.pathname.startsWith('/user') || req.nextUrl.pathname.startsWith('/admin'))) {
+  // 2. Jika BELUM login dan mencoba buka halaman proteksi, arahkan ke login
+  if (!session && (req.nextUrl.pathname.startsWith('/user') || req.nextUrl.pathname.startsWith('/admin') || req.nextUrl.pathname.startsWith('/profile'))) {
     return NextResponse.redirect(new URL('/auth/login', req.url))
   }
 
@@ -35,5 +35,5 @@ export async function middleware(req) {
 }
 
 export const config = {
-  matcher: ['/auth/:path*', '/user/:path*', '/admin/:path*', '/profile'],
+  matcher: ['/auth/:path*', '/user/:path*', '/admin/:path*', '/profile/:path*'],
 }
