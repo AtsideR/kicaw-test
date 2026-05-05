@@ -1,167 +1,282 @@
-'use client';
+"use client";
 
-import { createClientComponent } from '@/lib/supabase';
-import { useEffect, useState } from 'react';
-import Link from 'next/link';
-import { Plus, Edit, Trash2, AlertCircle } from 'lucide-react';
+import { createClientComponent } from "@/lib/supabase";
+import { useEffect, useState, useMemo } from "react";
+import { useRouter } from "next/navigation";
+import Link from "next/link";
+import {
+  Plus,
+  Edit,
+  Trash2,
+  AlertCircle,
+  Loader2,
+  ShoppingCart,
+  X,
+  History,
+  Archive,
+  Minus,
+} from "lucide-react";
 
 export default function KatalogPage() {
   const [birds, setBirds] = useState([]);
+  const [birdCategories, setBirdCategories] = useState({});
+  const [deletingId, setDeletingId] = useState(null);
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const supabase = createClientComponent();
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [selectedBirdId, setSelectedBirdId] = useState(null);
+  const [selectedBirdName, setSelectedBirdName] = useState(null);
+
+  // --- STATE KERANJANG & NOTIFIKASI ---
+  const [pendingCount, setPendingCount] = useState(0);
+  const [cartItems, setCartItems] = useState([]);
+  const [isCartOpen, setIsCartOpen] = useState(false);
+  const [isInitialLoad, setIsInitialLoad] = useState(true);
+
+  const router = useRouter();
+  const supabase = useMemo(() => createClientComponent(), []);
+
+  // 1. Ambil data keranjang dari LocalStorage saat pertama kali load agar tidak hilang
+  useEffect(() => {
+    const savedCart = localStorage.getItem("activeCartKicau");
+    if (savedCart) {
+      try {
+        const parsed = JSON.parse(savedCart);
+        if (Array.isArray(parsed)) setCartItems(parsed);
+      } catch (e) {
+        console.error("Gagal memuat keranjang:", e);
+      }
+    }
+    setIsInitialLoad(false);
+  }, []);
+
+  // 2. Simpan keranjang ke LocalStorage setiap ada perubahan
+  useEffect(() => {
+    if (!isInitialLoad) {
+      localStorage.setItem("activeCartKicau", JSON.stringify(cartItems));
+    }
+  }, [cartItems, isInitialLoad]);
+
+  // 3. Lock Scroll Latar Belakang & Fungsi Cleanup agar halaman selanjutnya bisa di-scroll
+  useEffect(() => {
+    if (isCartOpen || showDeleteModal) {
+      document.body.style.overflow = "hidden";
+    } else {
+      document.body.style.overflow = "unset";
+    }
+
+    // Membersihkan style saat berpindah halaman (router.push)
+    return () => {
+      document.body.style.overflow = "unset";
+    };
+  }, [isCartOpen, showDeleteModal]);
 
   useEffect(() => {
     const fetchData = async () => {
       try {
         setLoading(true);
-        
-        // 1. Ambil data burung untuk katalog
-        const { data: birdsData, error: birdsError } = await supabase
-          .from('birds')
-          .select('*');
-        
+        const [birdsResponse, categoriesResponse, relationsResponse] = await Promise.all([
+          supabase.from("birds").select("*").is('deleted_at', null),
+          fetch('/api/categories').then((res) => res.json()),
+          fetch('/api/bird-categories').then((res) => res.json()),
+        ]);
+
+        const { data: birdsData, error: birdsError } = birdsResponse;
         if (birdsError) throw birdsError;
         setBirds(birdsData || []);
 
-        // 2. Cek status autentikasi user
+        const categoriesById = Array.isArray(categoriesResponse)
+          ? categoriesResponse.reduce((acc, cat) => ({ ...acc, [cat.id_categories]: cat }), {})
+          : {};
+
+        const groupedCategories = Array.isArray(relationsResponse)
+          ? relationsResponse.reduce((acc, rel) => {
+              if (!acc[rel.bird_id]) acc[rel.bird_id] = [];
+              const cat = categoriesById[rel.kategori_id];
+              if (cat) acc[rel.bird_id].push(cat);
+              return acc;
+            }, {})
+          : {};
+
+        setBirdCategories(groupedCategories);
+
         const { data: { user } } = await supabase.auth.getUser();
-        
         if (user) {
-          // 3. Ambil data profil menggunakan maybeSingle() untuk menghindari error 406
-          // Ini memastikan jika data profil belum dibuat, aplikasi tidak crash
-          const { data: profileData, error: profileError } = await supabase
-            .from('profiles')
-            .select('*')
-            .eq('id', user.id)
-            .maybeSingle(); 
-          
-          if (profileError) {
-            console.error('Gagal memuat profil:', profileError.message);
-          } else {
+          const { data: profileData } = await supabase.from("profiles").select("*").eq("id", user.id).maybeSingle();
+          if (profileData) {
             setProfile(profileData);
-            console.log('Profil berhasil dimuat:', profileData);
+            if (profileData.role?.toLowerCase() === "admin") fetchPendingCount();
           }
         }
-      } catch (err) {
-        console.error("Terjadi kesalahan:", err.message);
-        setError(err.message);
-      } finally {
-        setLoading(false);
-      }
+      } catch (err) { setError(err.message); } finally { setLoading(false); }
     };
-
     fetchData();
   }, [supabase]);
 
-  // Logika deteksi admin yang aman dari perbedaan huruf besar/kecil
-  const isAdmin = profile?.role?.toLowerCase() === 'admin';
+  const fetchPendingCount = async () => {
+    const { count } = await supabase.from("purchases").select("*", { count: "exact", head: true }).eq("payment_status", "pending");
+    setPendingCount(count || 0);
+  };
 
-  if (loading) return (
-    <div className="flex justify-center items-center min-h-screen">
-      <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
-    </div>
-  );
+  const isAdmin = profile?.role?.toLowerCase() === "admin";
+
+  // --- FUNGSI UPDATE KERANJANG ADAPTIF (+/-) ---
+  function updateCartQuantity(bird, delta) {
+    setCartItems((prev) => {
+      const existingItem = prev.find((item) => item.id === bird.id);
+      if (existingItem) {
+        const newQuantity = existingItem.quantity + delta;
+        if (newQuantity < 1) return prev.filter((item) => item.id !== bird.id);
+        if (newQuantity > bird.stock) {
+          alert("Stok tidak mencukupi");
+          return prev;
+        }
+        return prev.map((item) => item.id === bird.id ? { ...item, quantity: newQuantity } : item);
+      }
+      return delta > 0 ? [...prev, { ...bird, quantity: 1 }] : prev;
+    });
+  }
+
+  function handleContinuePayment() {
+    localStorage.setItem("checkoutItems", JSON.stringify(cartItems));
+    router.push("/pembayaran");
+  }
+
+  const totalHarga = cartItems.reduce((total, item) => total + (item.price * item.quantity), 0);
+
+  if (loading) return <div className="flex justify-center items-center min-h-screen"><Loader2 className="animate-spin text-blue-600" size={48} /></div>;
 
   return (
-    <div className="p-8 bg-gray-50 min-h-screen">
-      {/* Header & Tombol Tambah Admin */}
-      <div className="flex justify-between items-center mb-8">
-        <div>
-          <h1 className="text-3xl font-bold text-blue-900">Katalog Burung</h1>
-          {profile && (
-            <div className="flex items-center gap-2 mt-1">
-              <span className={`px-2 py-0.5 rounded-full text-xs font-bold uppercase ${isAdmin ? 'bg-red-100 text-red-600' : 'bg-blue-100 text-blue-600'}`}>
-                {profile.role || 'user'}
+    <div className="bg-gray-50 min-h-screen relative overflow-x-hidden">
+      
+      {/* DRAWER OVERLAY (BACKDROP) */}
+      {isCartOpen && <div className="fixed inset-0 bg-black/40 z-[60] backdrop-blur-sm transition-opacity" onClick={() => setIsCartOpen(false)} />}
+
+      <div className="max-w-7xl mx-auto p-8">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 mb-10">
+          <div>
+            <h1 className="text-4xl font-extrabold text-blue-900 tracking-tight">Katalog Kicaw</h1>
+            <div className="flex items-center gap-2 mt-2">
+              <span className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest ${isAdmin ? "bg-red-500" : "bg-blue-600"} text-white`}>
+                {profile?.role || "user"}
               </span>
-              <span className="text-xs text-gray-400">| ID: {profile.id.substring(0, 8)}...</span>
             </div>
-          )}
-        </div>
-        
-        {isAdmin && (
-          <Link 
-            href="/admin/birds" 
-            className="flex items-center gap-2 bg-green-600 text-white px-5 py-2.5 rounded-lg hover:bg-green-700 transition shadow-lg transform hover:scale-105"
-          >
-            <Plus size={20} /> 
-            <span className="font-semibold">Tambah Burung</span>
-          </Link>
-        )}
-      </div>
+          </div>
 
-      {error && (
-        <div className="mb-6 p-4 bg-red-50 border-l-4 border-red-500 text-red-700 flex items-center gap-3">
-          <AlertCircle size={20} />
-          <p>Gagal memuat data: {error}</p>
-        </div>
-      )}
+          <div className="flex items-center gap-3 flex-wrap">
+            <Link href={isAdmin ? "/admin/orders" : "/riwayat"} className="relative flex items-center gap-2 bg-white text-gray-700 border border-gray-200 px-5 py-3 rounded-2xl hover:bg-gray-50 transition shadow-sm font-bold text-sm">
+              <History size={18} />
+              {isAdmin ? "Pesanan Masuk" : "Riwayat Saya"}
+              {isAdmin && pendingCount > 0 && <span className="absolute -top-2 -right-2 flex h-5 w-5 items-center justify-center bg-red-500 text-white text-[10px] font-black rounded-full border-2 border-white">{pendingCount}</span>}
+            </Link>
 
-      {/* Grid Katalog */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-8">
-        {birds.length > 0 ? birds.map((bird) => (
-          <div key={bird.id} className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100 relative group hover:shadow-xl transition-all duration-300">
-            
-            {/* Fitur Edit & Hapus untuk Admin */}
-            {isAdmin && (
-              <div className="absolute top-4 right-4 flex gap-2 z-10 opacity-0 group-hover:opacity-100 transition-opacity duration-300">
-                <Link 
-                  href={`/admin/birds/edit/${bird.id}`}
-                  className="bg-yellow-500 text-white p-2 rounded-full shadow-lg hover:bg-yellow-600 hover:scale-110 transition"
-                  title="Edit Burung"
-                >
-                  <Edit size={16} />
-                </Link>
-                <button 
-                  className="bg-red-500 text-white p-2 rounded-full shadow-lg hover:bg-red-600 hover:scale-110 transition"
-                  title="Hapus Burung"
-                >
-                  <Trash2 size={16} />
-                </button>
-              </div>
+            {!isAdmin && (
+              <button onClick={() => setIsCartOpen(true)} className="relative flex items-center gap-2 bg-blue-600 text-white px-5 py-3 rounded-2xl hover:bg-blue-700 transition shadow-lg font-bold text-sm">
+                <ShoppingCart size={18} />
+                Keranjang
+                {cartItems.length > 0 && (
+                  <span className="absolute -top-2 -right-2 flex h-6 w-6 items-center justify-center bg-red-500 text-white text-[10px] font-black rounded-full border-2 border-white animate-bounce">
+                    {cartItems.length}
+                  </span>
+                )}
+              </button>
             )}
 
-            <div className="overflow-hidden rounded-xl mb-4">
-              <img 
-                src={bird.image_url || 'https://via.placeholder.com/300x200?text=No+Image'} 
-                alt={bird.name} 
-                className="w-full h-48 object-cover group-hover:scale-110 transition-transform duration-500" 
-              />
-            </div>
-            
-            <h3 className="text-xl font-bold text-gray-800 mb-1">{bird.name}</h3>
-            <p className="text-gray-500 text-sm italic mb-3">{bird.species}</p>
-            
-            <div className="flex justify-between items-end mt-2">
-              <div>
-                <p className="text-gray-400 text-xs uppercase font-semibold">Harga</p>
-                <p className="text-blue-700 font-extrabold text-xl">
-                  Rp {bird.price?.toLocaleString('id-ID')}
-                </p>
-              </div>
-              <div className="text-right">
-                <p className="text-gray-400 text-xs uppercase font-semibold">Stok</p>
-                <p className={`font-bold ${bird.stock > 0 ? 'text-green-600' : 'text-red-600'}`}>
-                  {bird.stock} ekor
-                </p>
-              </div>
-            </div>
-
-            <button 
-              disabled={bird.stock <= 0}
-              className={`w-full mt-5 py-3 rounded-xl font-bold transition-all shadow-md ${
-                bird.stock > 0 
-                ? 'bg-blue-600 text-white hover:bg-blue-700 active:scale-95' 
-                : 'bg-gray-200 text-gray-500 cursor-not-allowed'
-              }`}
-            >
-              {bird.stock > 0 ? 'Beli Sekarang' : 'Stok Habis'}
-            </button>
+            {isAdmin && (
+              <>
+                <Link href="/admin/categories" className="bg-blue-50 text-blue-700 px-5 py-3 rounded-2xl hover:bg-blue-100 transition font-bold text-sm border border-blue-100">Kelola Kategori</Link>
+                <Link href="/admin/birds/archived" className="bg-gray-800 text-white px-5 py-3 rounded-2xl hover:bg-gray-900 transition font-bold text-sm flex items-center gap-2"><Archive size={18} /> Arsip</Link>
+                <Link href="/admin/birds" className="bg-green-600 text-white px-6 py-3 rounded-2xl hover:bg-green-700 transition font-bold text-sm flex items-center gap-2 shadow-lg"><Plus size={20} /> Tambah Burung</Link>
+              </>
+            )}
           </div>
-        )) : (
-          <div className="col-span-full text-center py-20 bg-white rounded-3xl border-2 border-dashed border-gray-200">
-            <p className="text-gray-400 text-lg">Belum ada burung yang tersedia di katalog.</p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8">
+          {birds.map((bird) => {
+            const itemInCart = cartItems.find(item => item.id === bird.id);
+            return (
+              <div key={bird.id} className="bg-white rounded-3xl shadow-sm border border-gray-100 overflow-hidden flex flex-col hover:shadow-xl transition-all group">
+                <div className="relative h-52 w-full overflow-hidden">
+                  <img src={bird.image_url || "https://via.placeholder.com/300x200"} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" alt={bird.name} />
+                </div>
+                <div className="p-6 flex-grow flex flex-col">
+                  <h3 className="text-xl font-bold text-gray-800 mb-1">{bird.name}</h3>
+                  <div className="flex-grow">
+                    <p className="text-gray-400 text-xs italic mb-4">{bird.species}</p>
+                    <div className="flex justify-between items-end mb-6">
+                      <div><p className="text-[10px] font-bold text-gray-400 uppercase">Harga</p><p className="text-blue-700 font-black text-xl">Rp {bird.price?.toLocaleString("id-ID")}</p></div>
+                      <div className="text-right"><p className="text-[10px] font-bold text-gray-400 uppercase">Stok</p><p className={`font-bold text-sm ${bird.stock > 0 ? "text-green-600" : "text-red-600"}`}>{bird.stock} ekor</p></div>
+                    </div>
+                  </div>
+
+                  {isAdmin ? (
+                    <div className="flex gap-2">
+                      <Link href={`/admin/birds/edit/${bird.id}`} className="flex-1 bg-yellow-400 text-white py-3 rounded-xl flex justify-center font-bold transition hover:bg-yellow-500"><Edit size={18} /></Link>
+                      <button onClick={() => {setSelectedBirdId(bird.id); setSelectedBirdName(bird.name); setShowDeleteModal(true);}} className="flex-1 bg-red-100 text-red-600 py-3 rounded-xl flex justify-center"><Trash2 size={18} /></button>
+                    </div>
+                  ) : (
+                    <div className="h-14">
+                      {itemInCart ? (
+                        /* TOMBOL ADAPTIF SAAT SUDAH DI KERANJANG */
+                        <div className="flex items-center justify-between bg-blue-50 border-2 border-blue-600 rounded-xl p-1 h-full animate-in zoom-in-95 duration-200">
+                          <button onClick={() => updateCartQuantity(bird, -1)} className="w-10 h-10 flex items-center justify-center bg-white text-blue-600 rounded-lg shadow-sm hover:bg-red-50 hover:text-red-600 transition"><Minus size={18} /></button>
+                          <span className="font-black text-blue-900 text-lg">{itemInCart.quantity}</span>
+                          <button onClick={() => updateCartQuantity(bird, 1)} className="w-10 h-10 flex items-center justify-center bg-blue-600 text-white rounded-lg shadow-md hover:bg-blue-700 transition"><Plus size={18} /></button>
+                        </div>
+                      ) : (
+                        <button onClick={() => updateCartQuantity(bird, 1)} disabled={bird.stock <= 0} className={`w-full h-full rounded-xl font-bold transition-all shadow-md active:scale-95 ${bird.stock > 0 ? "bg-blue-600 text-white hover:bg-blue-700" : "bg-gray-100 text-gray-400"}`}>
+                          {bird.stock > 0 ? "Beli Sekarang" : "Habis"}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* DRAWER KERANJANG (PANEL KANAN) */}
+      <div className={`fixed right-0 top-0 h-screen w-[380px] bg-white shadow-2xl z-[70] flex flex-col transition-transform duration-500 ease-in-out ${isCartOpen ? "translate-x-0" : "translate-x-full"}`}>
+        <div className="p-6 border-b flex items-center justify-between bg-blue-900 text-white">
+          <div className="flex items-center gap-3">
+            <ShoppingCart size={22} />
+            <h2 className="text-xl font-black tracking-tight">Keranjang Anda</h2>
+          </div>
+          <button onClick={() => setIsCartOpen(false)} className="p-2 hover:bg-white/20 rounded-full"><X size={24} /></button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-6 space-y-4">
+          {cartItems.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center text-gray-400">
+              <ShoppingCart size={64} className="mb-4 opacity-20" />
+              <p className="font-bold italic">Keranjang masih kosong</p>
+            </div>
+          ) : (
+            cartItems.map((item) => (
+              <div key={item.id} className="flex gap-4 p-3 bg-gray-50 rounded-2xl border border-gray-100 relative group">
+                <img src={item.image_url} className="h-20 w-20 object-cover rounded-xl shadow-sm" alt="" />
+                <div className="flex-1">
+                  <h4 className="font-bold text-gray-800 text-sm truncate">{item.name}</h4>
+                  <p className="text-blue-600 font-black text-xs">Rp {item.price.toLocaleString("id-ID")} x {item.quantity}</p>
+                  <p className="text-gray-900 font-bold text-sm mt-1">Rp {(item.price * item.quantity).toLocaleString("id-ID")}</p>
+                </div>
+                <button onClick={() => setCartItems(prev => prev.filter(i => i.id !== item.id))} className="absolute top-2 right-2 p-1 text-gray-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition"><Trash2 size={14}/></button>
+              </div>
+            ))
+          )}
+        </div>
+
+        {cartItems.length > 0 && (
+          <div className="p-6 border-t bg-white shadow-[0_-10px_20px_-5px_rgba(0,0,0,0.05)]">
+            <div className="flex justify-between mb-6">
+              <span className="text-gray-400 font-bold uppercase text-xs">Total Pembayaran</span>
+              <span className="text-2xl font-black text-blue-900">Rp {totalHarga.toLocaleString("id-ID")}</span>
+            </div>
+            <button onClick={handleContinuePayment} className="w-full bg-green-500 hover:bg-green-600 text-white py-4 rounded-2xl font-black shadow-lg transition-all active:scale-95">PROSES PEMBAYARAN</button>
           </div>
         )}
       </div>

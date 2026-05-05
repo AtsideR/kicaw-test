@@ -5,6 +5,70 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 
 /**
+ * AUTH: DAFTAR AKUN BARU
+ */
+export async function handleSignup(formData) {
+  const username = formData.get('username');
+  const email = formData.get('email');
+  const password = formData.get('password');
+
+  try {
+    const { data, error } = await supabase.auth.signUp({
+      email,
+      password,
+      options: {
+        data: { username },
+      },
+    });
+
+    if (error) throw error;
+
+    if (data?.user) {
+      const { error: profileError } = await supabase.from('profiles').upsert([
+        {
+          id: data.user.id,
+          username,
+          role: 'user',
+          avatar_url: null,
+        },
+      ]);
+
+      if (profileError) throw profileError;
+    }
+
+    revalidatePath('/auth/signup');
+    redirect('/auth/login');
+  } catch (err) {
+    console.error('handleSignup error:', err);
+    return { success: false, error: err.message };
+  }
+}
+
+/**
+ * AUTH: UPDATE PROFIL PENGGUNA
+ */
+export async function updateProfile(formData) {
+  const userId = formData.get('userId');
+  const username = formData.get('username');
+  const avatarUrl = formData.get('avatar_url') || null;
+
+  try {
+    const { error } = await supabase
+      .from('profiles')
+      .update({ username, avatar_url: avatarUrl })
+      .eq('id', userId);
+
+    if (error) throw error;
+
+    revalidatePath('/profile');
+    revalidatePath('/user');
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
+/**
  * CREATE: TAMBAH BURUNG
  */
 export async function addBird(formData) {
@@ -72,7 +136,21 @@ export async function updateBird(id, formData) {
  */
 export async function deleteBird(id) {
   try {
-    const { error } = await supabase.from('birds').delete().eq('id', id);
+    // By default perform a soft delete (set deleted_at). To hard delete, pass an object { id, hard: true }
+    if (typeof id === 'object' && id !== null) {
+      const { id: realId, hard } = id;
+      if (hard) {
+        const { error } = await supabase.from('birds').delete().eq('id', realId);
+        if (error) throw error;
+        revalidatePath('/admin/birds');
+        revalidatePath('/');
+        return { success: true };
+      }
+      id = realId;
+    }
+
+    const deletedAt = new Date().toISOString();
+    const { error } = await supabase.from('birds').update({ deleted_at: deletedAt }).eq('id', id);
     if (error) throw error;
     revalidatePath('/admin/birds');
     revalidatePath('/');
